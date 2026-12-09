@@ -257,5 +257,3 @@ python3 build-mtdb.py
 - mtDNA branch names follow the YFull MTree, which keeps PhyloTree names for established haplogroups and adds its own for newer branches (H16-a, L2a1-a2h5). HaploGrep, which uses PhyloTree 17, gives different names to some branches.
 - mtDNA insertions and deletions are not used, including the 9-bp deletion that defines haplogroup B; B is found from its other mutations.
 - Y-STRs are not analysed.
-
-*This repository has been repurposed; it's existing stars are from PrivateGPT4Linux-CLI*
