@@ -21,7 +21,7 @@ git clone https://github.com/Michael-Sebero/Haplogroup-Detection-Tools
 
 cd /home/$USER/Haplogroup-Detection-Tools
 
-python3 build-adb.py
+python3 build-ydb.py
 
 python3 y-haplogroup-predictor.py
 
