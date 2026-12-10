@@ -19,9 +19,13 @@
 ```
 git clone https://github.com/Michael-Sebero/Haplogroup-Detection-Tools
 
-python3 /path/to/Haplogroup-Detection-Tools/y-haplogroup-predictor.py
+cd /home/$USER/Haplogroup-Detection-Tools
 
-python3 /path/to/Haplogroup-Detection-Tools/mt-haplogroup-predictor.py
+python3 build-adb.py
+
+python3 y-haplogroup-predictor.py
+
+python3 mt-haplogroup-predictor.py
 ```
 
 Requires Python 3.7 or newer. No other packages are needed. Keep `ydb.tsv.gz` and `mtdb.tsv.gz` in the same folder as the scripts.
