@@ -27,11 +27,13 @@ import argparse
 import bz2
 import gzip
 import io
+import itertools
 import json
 import math
 import os
 import sys
 import zipfile
+import zlib
 
 __version__ = "2.0.0"
 
@@ -50,6 +52,7 @@ POS_COLUMNS = {"position", "pos", "bp", "base pair", "base pair position", "coor
 GENOTYPE_COLUMNS = {"genotype", "result", "call", "gt", "genotypes", "alleles"}
 
 VENDOR_HINTS = [
+    ("merged raw dna", "merged file"),
     ("23andme", "23andMe"),
     ("ancestrydna", "AncestryDNA"),
     ("myheritage", "MyHeritage"),
@@ -100,6 +103,7 @@ class Sample:
         self.by_pos = {}
         self.by_id = {}
         self.conflicting_pos = set()
+        self.conflicting_ids = set()
         self.y_rows = 0
         self.y_called = 0
         self.y_nocall = 0
@@ -126,16 +130,13 @@ class Sample:
                 self.y_nocall += 1
             return
         self.y_called += 1
-        if pos:
-            if pos in self.conflicting_pos:
-                pass
-            elif pos in self.by_pos and self.by_pos[pos] != call:
-                del self.by_pos[pos]
-                self.conflicting_pos.add(pos)
-            else:
-                self.by_pos[pos] = call
-        if snp_id and snp_id != ".":
-            self.by_id[snp_id] = call
+        for key, calls, conflicting in ((pos, self.by_pos, self.conflicting_pos),
+                                        (snp_id, self.by_id, self.conflicting_ids)):
+            if not key or key == "." or key in conflicting:
+                continue
+            if calls.setdefault(key, call) != call:
+                del calls[key]
+                conflicting.add(key)
 
 
 def open_text(path):
@@ -911,7 +912,7 @@ def summary_line(result):
                       str(result["qc"]["informative_sites"]), result["coordinates"]])
 
 
-def snp_report(db, queries, samples, style):
+def snp_report(db, queries, samples, modes, style):
     lines = []
     for query in queries:
         is_rs = query.startswith("RS") and query[2:].isdigit()
@@ -928,9 +929,12 @@ def snp_report(db, queries, samples, style):
             lines.append(f"{style.bold(label)}  branch {db.ids[m.node]} ({db.major(m.node)})  "
                          f"GRCh37:{m.pos37}{pos38}  {m.anc}->{m.der}{rs}  [{m.names}]"
                          + ("  [recurrent]" if m.recurrent else ""))
-            for s in samples:
-                call = s.by_pos.get(m.pos37) or (s.by_pos.get(m.pos38) if m.pos38 else None) \
-                    or next((s.by_id[r] for r in m.rsids if r in s.by_id), None)
+            for s, mode in zip(samples, modes):
+                # A GRCh37 position can be a different site in a GRCh38 file, so use one build only
+                pos = {"GRCh37": m.pos37, "GRCh38": m.pos38}.get(mode)
+                call = s.by_pos.get(pos) if pos else None
+                if call is None:
+                    call = next((s.by_id[r] for r in m.rsids if r in s.by_id), None)
                 if call is None:
                     state = "not in file or no call"
                 elif call == m.der:
@@ -967,6 +971,64 @@ def node_report(db, query, style):
     return "\n".join(lines)
 
 
+def lineage(result):
+    """Path rows from the root of the tree to the reported branch."""
+    rows = result["path"]
+    return rows[:[r["id"] for r in rows].index(result["haplogroup"]) + 1]
+
+
+def shared_line(results):
+    """Path rows that all results have in common."""
+    return [rows[0] for rows in itertools.takewhile(lambda rows: len({r["id"] for r in rows}) == 1,
+                                                    zip(*map(lineage, results)))]
+
+
+def compare_lineages(results, db):
+    placed = [r for r in results if r["status"] == "ok"]
+
+    def entry(group):
+        shared = shared_line(group)
+        last = shared[-1]
+        ending = [r for r in group if r["haplogroup"] == last["id"]]
+        steps = {lineage(r)[len(shared)]["id"] for r in group if r["haplogroup"] != last["id"]}
+        # Files that end on the shared branch only split from the others there if they test negative for the next step
+        negative = all(any(s["id"] in steps and s["status"] == "ancestral" for s in r["subclades"]) for r in ending)
+        relation = "same_branch" if not steps else "split" if len(steps) > 1 or negative else "unresolved"
+        return {"files": [r["file"] for r in group], "haplogroups": [r["haplogroup"] for r in group],
+                "shared_branch": last["id"], "major": db.major(db.index_of(last["id"])), "relation": relation,
+                "formed_ybp": last["formed_ybp"], "tmrca_ybp": last["tmrca_ybp"]}
+
+    return {"all": entry(placed) if len(placed) > 2 else None,
+            "pairs": [entry(pair) for pair in itertools.combinations(placed, 2)],
+            "not_placed": [r["file"] for r in results if r["status"] != "ok"]}
+
+
+def render_comparison(comparison, style):
+    out = [style.bold("Shared paternal line")]
+
+    def describe(e):
+        # The branch's TMRCA is when its known subclades split, so it dates a split and otherwise is a limit
+        age = e["tmrca_ybp"] or e["formed_ybp"]
+        when = "age unknown" if age is None else \
+            f"{'about' if e['relation'] == 'split' and e['tmrca_ybp'] else 'at most'} {fmt_int(age)} ybp"
+        note = {"split": "the lines split here", "same_branch": "same branch",
+                "unresolved": "the split may be further down, not every file has the markers to tell"}[e["relation"]]
+        out.append(f"    Deepest shared branch  {style.bold(e['shared_branch'])}  (major clade {e['major']})")
+        out.append(f"    Common ancestor        {when}; {note}")
+
+    if comparison["all"]:
+        out.append(f"  All {len(comparison['all']['files'])} files")
+        describe(comparison["all"])
+    for e in comparison["pairs"]:
+        out.append("  " + " and ".join(f"{f} ({h})" for f, h in zip(e["files"], e["haplogroups"])))
+        describe(e)
+    if not comparison["pairs"]:
+        out.append("  fewer than two files could be placed on the tree")
+    elif comparison["not_placed"]:
+        out.append(f"  Not compared: {', '.join(comparison['not_placed'])}")
+    return "\n".join(out)
+
+
 def clean_path(text):
     text = text.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
@@ -993,6 +1055,8 @@ def main(argv=None):
     ap.add_argument("--sample", help="sample column to read from a multi-sample VCF")
     ap.add_argument("--snp", default="", help="show calls for these SNP names (comma-separated)")
     ap.add_argument("--node", help="print a branch (YFull ID or SNP name) with its path and subclades")
+    ap.add_argument("--compare", action="store_true",
+                    help="also report the deepest branch the files share, and its age")
     ap.add_argument("--json", action="store_true", help="write JSON instead of text")
     ap.add_argument("--summary", action="store_true", help="one tab-separated line per file")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every branch and conflict")
@@ -1012,6 +1076,8 @@ def main(argv=None):
     style = Style(color)
 
     files = [clean_path(f) for f in args.files]
+    if args.compare and len(files) < 2:
+        ap.error("--compare needs at least two files")
     if not files and not args.node and not snp_names:
         try:
             entered = input("Path to raw DNA file: ")
@@ -1029,7 +1095,7 @@ def main(argv=None):
             continue
         try:
             samples.append(read_sample(path, args.sample))
-        except (OSError, ValueError, zipfile.BadZipFile, EOFError) as e:
+        except (OSError, ValueError, zipfile.BadZipFile, EOFError, zlib.error, RuntimeError) as e:
             failures.append({"file": path, "status": "error", "reason": str(e)})
 
     want_pos = set()
@@ -1043,25 +1109,30 @@ def main(argv=None):
         want_names.add(args.node.upper())
     try:
         db = TreeDB(args.db, want_pos, want_ids, want_names)
-    except (OSError, ValueError) as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (OSError, ValueError, EOFError, zlib.error) as e:
+        print(f"error: {args.db}: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
         return 2
 
+    # Keep stdout valid JSON
+    report = sys.stderr if args.json else sys.stdout
     if args.node:
-        print(node_report(db, args.node, style))
+        print(node_report(db, args.node, style), file=report)
+        if not files and not snp_names:
+            return 0
+        print(file=report)
+    if snp_names:
+        modes = [match_sample(s, db, args.build, args.complement)[0] for s in samples]
+        print(snp_report(db, snp_names, samples, modes, style), file=report)
         if not files:
             return 0
-        print()
-    if snp_names:
-        print(snp_report(db, snp_names, samples, style))
-        if not samples:
-            return 0
-        print()
+        print(file=report)
 
     results = [analyse(s, db, args) for s in samples]
     results.extend(failures)
+    comparison = compare_lineages(results, db) if args.compare else None
     if args.json:
-        print(json.dumps(results if len(results) != 1 else results[0], indent=1))
+        shown = results if len(results) != 1 else results[0]
+        print(json.dumps({"files": results, "comparison": comparison} if comparison else shown, indent=1))
     elif args.summary:
         print("file\thaplogroup\tmajor\tsupport\tinformative_snps\tmatched_by")
         for r in results:
@@ -1069,6 +1140,11 @@ def main(argv=None):
                 print(f"{r['file']}\t-\t-\t-\t0\terror: {r['reason']}")
             else:
                 print(summary_line(r))
+        if comparison:
+            print("\nfile_1\tfile_2\tshared_branch\tmajor\trelation\tformed_ybp\ttmrca_ybp")
+            for e in comparison["pairs"]:
+                print("\t".join([*e["files"], e["shared_branch"], e["major"], e["relation"],
+                                 str(e["formed_ybp"] or "-"), str(e["tmrca_ybp"] or "-")]))
     else:
         for i, r in enumerate(results):
             if i:
@@ -1077,6 +1153,9 @@ def main(argv=None):
                 print(f"{style.bold(r['file'])}\n  error: {r['reason']}")
             else:
                 print(render(r, style, args.verbose))
+        if comparison:
+            print()
+            print(render_comparison(comparison, style))
         if results and all(r["status"] == "ok" for r in results):
             print()
             print(style.dim(f"  Tree: {db.version}. Support = L(in) / (L(in) + L(out)) for the best placement "

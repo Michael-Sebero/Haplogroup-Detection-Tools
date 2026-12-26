@@ -18,6 +18,7 @@ The predictor itself never touches the network.
 import argparse
 import collections
 import gzip
+import http.client
 import io
 import json
 import os
@@ -56,14 +57,18 @@ def fetch(url, name, local_dir, cache_dir):
     for attempt in range(1, 4):
         print(f"downloading {url}", file=sys.stderr)
         received = 0
-        with urllib.request.urlopen(url, timeout=120) as r, open(path + ".part", "wb") as f:
-            expected = int(r.headers.get("Content-Length") or 0)
-            while True:
-                chunk = r.read(1 << 20)
-                if not chunk:
-                    break
-                f.write(chunk)
-                received += len(chunk)
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r, open(path + ".part", "wb") as f:
+                expected = int(r.headers.get("Content-Length") or 0)
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    received += len(chunk)
+        except (OSError, http.client.HTTPException) as e:
+            print(f"download failed ({e}), attempt {attempt} of 3", file=sys.stderr)
+            continue
         if not expected or received == expected:
             os.replace(path + ".part", path)
             return path
@@ -99,7 +104,8 @@ def main():
     tree_path = fetch(MTREE_URL + "mtree/current_mtree.json", "current_mtree.json",
                       args.mtree and os.path.join(args.mtree, "mtree"), args.cache)
     version_path = fetch(MTREE_URL + "current_version.txt", "current_version.txt", args.mtree, args.cache)
-    version = open(version_path).read().strip()
+    with open(version_path) as f:
+        version = f.read().strip()
     number, _, date = version.partition("_")
     seqs = {}
     for key, accession, length in REFERENCES:
@@ -256,8 +262,9 @@ def main():
     buf.write("#markers\tnode\tposition\tbefore_after (? = deleted)\tback_mutation\n")
     for node, p, frm, to, back in markers:
         buf.write(f"{node}\t{p}\t{frm}{to}\t{'!' * back}\n")
-    with open(args.out, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as f:
+    with open(args.out + ".tmp", "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as f:
         f.write(buf.getvalue().encode("utf-8"))
+    os.replace(args.out + ".tmp", args.out)
 
     for key in sorted(stats):
         print(f"{key}\t{stats[key]}", file=sys.stderr)

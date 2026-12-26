@@ -36,8 +36,9 @@ Haplogroup-Detection-Tools reads the raw DNA file from a consumer test and place
 
 - **Y-Haplogroup-Predictor** (`y-haplogroup-predictor.py`) places the paternal line on the YFull Y-chromosome tree, which has 43,758 branches covering haplogroups A00 through T.
 - **MT-Haplogroup-Predictor** (`mt-haplogroup-predictor.py`) places the maternal line on the YFull mtDNA tree (MTree), which has 27,988 branches covering haplogroups L0 through Z. It also reads full mitochondrial sequences.
+- **Raw-DNA-Merger** (`raw-dna-merger.py`) combines one person's files from several vendors into one file with more SNPs.
 
-Both report the deepest branch your data supports, the mutations behind each step and any calls that disagree with the result.
+Both predictors report the deepest branch your data supports, the mutations behind each step and any calls that disagree with the result.
 
 The intention of this software is to provide a FOSS alternative to detecting haplogroups. Data breaches occur often and institutions shouldn't be trusted with processing or storing client genetic data over a long period of time. Haplogroup-Detection-Tools is completely private and runs offline: the tree databases ship with the scripts and your DNA never leaves your machine.
 
@@ -56,6 +57,12 @@ Several files can be given at once:
 
 ```
 python3 y-haplogroup-predictor.py genome_father.txt genome_son.txt
+```
+
+With `--compare` they are also compared with each other: the deepest branch every pair of files shares, and its YFull age:
+
+```
+python3 y-haplogroup-predictor.py --compare genome_a.txt genome_b.txt
 ```
 
 If the vendor delivered the file compressed (`.zip`, `.gz` or `.bz2`), it can be passed as it is without unpacking it first.
@@ -88,8 +95,9 @@ The reference build is detected from the data: GRCh37 or GRCh38 positions, with 
 
 | Option | Effect |
 |---|---|
+| `--compare` | the deepest branch that two or more files share, and the age of their common ancestor |
 | `--summary` | one tab-separated line per file, for batches |
-| `--json` | full result as JSON |
+| `--json` | full result as JSON (`--snp` and `--node` reports then go to stderr) |
 | `-v` | list every branch on the path and every conflicting call |
 | `--snp L21,M269,rs9786153` | where these SNPs sit on the tree and each file's call at them |
 | `--node R-L21` | a branch's path, YFull age estimate and subclades |
@@ -177,8 +185,9 @@ mtDNA rows are found under `MT`, `M`, `chrM` or `26`.
 
 | Option | Effect |
 |---|---|
+| `--compare` | the deepest branch that two or more files share, and the age of their common ancestor |
 | `--summary` | one tab-separated line per file, for batches |
-| `--json` | full result as JSON |
+| `--json` | full result as JSON (`--snp` and `--node` reports then go to stderr) |
 | `-v` | list every branch on the path and every conflicting call |
 | `--snp 16519,T152C` | which branches mutate at these positions and each file's call there |
 | `--node H1c3` | a haplogroup's path, YFull age, mutations, differences from the rCRS and subclades |
@@ -254,8 +263,29 @@ To update the tree after a new YFull release (a one-time download of 5 MB):
 python3 build-mtdb.py
 ```
 
+## Raw-DNA-Merger
+
+Vendors test different SNPs, so one person's files complement each other. The merged file uses the 23andMe layout and works with both predictors and with [Archaic DNA Detector](https://github.com/Michael-Sebero/Archaic-DNA-Detector):
+
+```
+python3 raw-dna-merger.py 23andMe.txt AncestryDNA.txt -o merged.txt
+```
+
+- **Disagreements:** with three or more files the majority call is kept. Without a majority the marker becomes a no-call. All of them are listed in `merged.conflicts.tsv`.
+- **Different people:** files that agree at less than 95% of their shared markers are refused.
+- **Genome builds:** a file on another build is moved to GRCh37 through the rsIDs it shares with the other files. Its remaining markers are left out and counted.
+- **Strands:** a file reported on the opposite strand is complemented.
+- **VCFs** add the positions they list; the others are not filled in with the reference allele, so also run `mt-haplogroup-predictor.py` on the VCF itself.
+
+| Option | Effect |
+|---|---|
+| `-o merged.txt` | name of the merged file (default `merged-raw-dna.txt`) |
+| `--force` | replace the output if it exists |
+| `--sample NAME` | sample to read from a multi-sample VCF |
+
 ## Limitations
 
+- `--compare` dates a split with YFull's age estimate (TMRCA) for the shared branch. When the files end on the same branch, or one of them lacks the markers to go deeper, that age is an upper limit.
 - Consumer arrays carry a few thousand Y SNPs (a 2011 23andMe file has 3,488 Y rows) and a few hundred to a few thousand mtDNA positions. Results usually stop several branches above what sequencing (Big Y, mtFull Sequence, YSEQ, whole genome) would reach.
 - Y branch names follow YFull (R-L21, I-Z59). ISOGG long-form names such as R1b1a1b1a1a2c1 are not produced.
 - mtDNA branch names follow the YFull MTree, which keeps PhyloTree names for established haplogroups and adds its own for newer branches (H16-a, L2a1-a2h5). HaploGrep, which uses PhyloTree 17, gives different names to some branches.
